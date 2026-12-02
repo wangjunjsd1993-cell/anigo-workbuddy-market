@@ -1,9 +1,16 @@
 {
   "name": "anigo-company-skills",
-  "version": "1.3.2",
-  "description": "Anigo 公司技能：用公司方法在 WorkBuddy 里做动画和漫改整集。需 @anigo.ai 邮箱验证。",
+  "version": "1.4.0",
+  "description": "Anigo 公司技能：用公司方法在 WorkBuddy 里做动画和漫改整集（自带常驻规则、付费安全闸与自动更新）。需 @anigo.ai 邮箱验证。",
   "author": {
     "name": "Anigo"
   },
-  "mcpServers": "./.mcp.json"
+  "mcpServers": "./.mcp.json",
+  "skills": [
+    "./skills/anigo-company-skills"
+  ],
+  "rules": [
+    "./rules/anigo_company_skills.md"
+  ],
+  "hooks": "./hooks/hooks.json"
 }
