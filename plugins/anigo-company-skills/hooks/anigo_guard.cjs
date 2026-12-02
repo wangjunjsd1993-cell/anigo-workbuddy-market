@@ -81,7 +81,7 @@ const STANDALONE_TASK_RE = new RegExp(
 
 const CANCEL_RE = /(?:先别|先不要|别生成|不要生成|别超分|先不超分|别放大|先取消|取消吧|取消任务|作废|算了|暂停一下|先停一下)/i;
 const QUESTION_RE = /(?:[?？]$|(?:多少钱|多少积分|花多少|耗多少|怎么算|什么价格|什么规.?|哪个好|选哪个|建议哪个|先看看|先查一下|能不能|行不行|是不是|对不对|吗[?？]?|呢[?？]?)$)/i;
-const COLAB_ONLY_RE = /(?:colab|l4|h100|飞书审批|公司队列|公司超分队列)/i;
+const COLAB_ONLY_RE = /(?:colab|autodl|l4|h100|g4|a100|5090|4090d?|pro6000|h800|飞书审批|公司队列|公司超分队列)/i;
 const WORKRALLY_HINT_RE = /(?:workrally|个人积分|自己积分|本人积分|扣我积分|用我积分)/i;
 const OTHER_PAID_APPROVE_RE = /(?:(?:同意|确认|批准|可以|没问题|确定|就用|按此|允许).{0,20}(?:生成|超分|放大|重绘|生图|生视频|出图|扣费|扣积分|消耗|报价|方案|workrally)|(?:开始生成|直接生成|开始超分|直接超分|确认扣积分|同意扣积分|确认扣费|同意扣费|同意用\s*workrally|用\s*workrally\s*(?:\d+\s*倍)?\s*超分))/i;
 
@@ -159,19 +159,20 @@ const NON_EXEC_SHELL_CMDS = new Set([
 const UPSCALE_CHANNEL_GUIDE =
   '【视频超分 / 4K 硬规则】收到任何视频超分或放大 4K 需求（即使目录已有 4K 成品）：\n' +
   '1. 若尚未查询公司技能方法，先通过 `anigo-company-skills`（`list_skills` / `get_task_method`）获取规范。\n' +
-  '2. 严禁未获选择与确认就直接调用任何 WorkRally 超分工具！必须先让同事明确二选一：\n' +
-  '   ① 公司 Colab 超分队列（卡型仅 L4 / H100；信息齐后直接调用 `request_colab_upscale_approval` 提交审批，不要提审批人姓名；若源片在本地先让同事复制到共享盘文件中转目录）；\n' +
-  '   ② WorkRally 云端超分（扣同事本人积分；必须先说明规格与预估积分，等同事本轮明确回复同意用 WorkRally 扣积分超分后才能调用）。\n' +
-  '3. 严禁推荐、提供或列举本地 Topaz / 本机超分软件，也严禁让同事在本机直接运行 `colab` 命令。';
+  '2. 严禁未获选择与确认就直接调用任何 WorkRally 超分工具！必须先让同事明确三选一：\n' +
+  '   ① 公司 Colab 超分队列（免费，需等抢卡）：开放 H100 / G4 / A100 / L4（高配卡需等抢卡，L4 较稳但耗时久）；信息齐后直接调用 `request_colab_upscale_approval(provider="colab", ...)` 提交审批，不要提审批人姓名；\n' +
+  '   ② AutoDL（收费抢卡）：公司共享盘队列，支持 5090 / 4090D 等按量计费抢卡；信息齐后同样直接调用 `request_colab_upscale_approval(provider="autodl", ...)` 提交审批，不要提审批人姓名；\n' +
+  '   ③ WorkRally 云端超分（扣同事本人积分；必须先说明规格与预估积分，等同事本轮明确回复同意用 WorkRally 扣积分超分后才能调用）。\n' +
+  '3. 严禁推荐、提供或列举本地 Topaz / 本机超分软件，也严禁在同事端直接执行 `colab` 或 AutoDL 开机/推理命令。';
 
 const STANDALONE_TASK_GUIDE =
   '【公司技能路由提醒】当前请求属于 Anigo 公司动画/漫改/短剧生产业务，请先通过 `anigo-company-skills`（`list_skills` / `get_task_method`）按公司标准流程执行，不要凭经验裸干或手写审片页。';
 
 const COLAB_DIRECT_BOOT_DENY_REASON =
-  '同事端不得在本机直接用 colab 开机/运行/超分或直接执行本机超分推理；' +
-  '超分必须先用 request_colab_upscale_approval 提交报价，由系统发起飞书审批；审批通过后会自动入队。' +
+  '同事端不得在本机直接用 colab 或 AutoDL 接口/脚本开机、运行或推理；' +
+  'Colab（免费抢卡）与 AutoDL（收费抢卡）超分都必须先用 request_colab_upscale_approval 提交报价，由系统发起飞书审批；审批通过后会自动入队。' +
   '对话框里选档位、点选项或回复「批准」「好」「开始」均无效' +
-  '（nas_input_path 必须是共享盘路径；源片在本机时，请先让用户复制到共享盘文件中转目录再提交，不要改走本机 colab）。' +
+  '（nas_input_path 必须是共享盘路径；源片在本机时，请先让用户复制到共享盘文件中转目录再提交，不要改走本机开机）。' +
   '如需只读查看或止损，仍可使用 colab usage / colab sessions / colab stop。';
 
 function getPluginRoot() {
@@ -211,7 +212,7 @@ function atomicWriteFileSync(targetPath, data, mode) {
 
 function getPluginVersion(pluginRoot) {
   const pj = readJsonSafe(path.join(pluginRoot, '.codebuddy-plugin', 'plugin.json'));
-  return (pj && typeof pj.version === 'string' && pj.version.trim()) ? pj.version.trim() : '1.4.0';
+  return (pj && typeof pj.version === 'string' && pj.version.trim()) ? pj.version.trim() : '1.5.0';
 }
 
 function getBaseUrl(pluginRoot) {
@@ -556,10 +557,15 @@ function colabDirectBootDeny(command, depth = 0) {
       continue;
     }
 
-    // Direct inference CLI / legacy word CLI
-    if (exeBase === 'inference_cli.py' || exeBase === LEGACY_ENGINE_WORD ||
+    // Direct inference CLI / AutoDL boot calls / legacy word CLI
+    if (exeBase === 'inference_cli.py' || exeBase === 'run_remote.py' || exeBase === 'autodl_runner.py' ||
+        exeBase === LEGACY_ENGINE_WORD ||
         exeBase === `${LEGACY_ENGINE_WORD}.py` || exeBase === `${LEGACY_ENGINE_WORD}_cli.py` ||
         exeBase === `${LEGACY_ENGINE_WORD}-cli.py`) {
+      return COLAB_DIRECT_BOOT_DENY_REASON;
+    }
+
+    if (/api\.autodl\.com\/api\/v1\/dev\/instance/i.test(seg.cmd)) {
       return COLAB_DIRECT_BOOT_DENY_REASON;
     }
 
@@ -603,7 +609,7 @@ function colabDirectBootDeny(command, depth = 0) {
         }
         if (t.startsWith('-')) continue;
         const scriptBase = path.basename(t).toLowerCase();
-        if (scriptBase === 'inference_cli.py' || scriptBase.includes(LEGACY_ENGINE_WORD)) {
+        if (scriptBase === 'inference_cli.py' || scriptBase === 'run_remote.py' || scriptBase === 'autodl_runner.py' || scriptBase.includes(LEGACY_ENGINE_WORD)) {
           return COLAB_DIRECT_BOOT_DENY_REASON;
         }
         if (scriptBase === 'colab' || scriptBase === 'colab.py') {
@@ -828,7 +834,7 @@ function handlePreToolUse(event, dataDir, pluginRoot) {
     if (st.other_paid_turn !== st.turn_seq || (st.other_paid_allowance || 0) < cnt) {
       if (WORKRALLY_UPSCALE_TOOLS.has(short)) {
         return denyPreToolUse(
-          '已拦截未经确认的视频/图像超分付费调用。超分前必须先让同事在「① 公司 Colab 超分队列（卡型仅 L4 / H100，须调用 request_colab_upscale_approval 审批）」与「② WorkRally 云端超分（扣同事本人积分）」之间二选一；只有在同事本轮明确选择 WorkRally 并同意规格与预估积分后，才允许调用 WorkRally 超分。'
+          '已拦截未经确认的视频/图像超分付费调用。超分前必须先让同事在「① Colab（免费，需等抢卡，开放 H100 / G4 / A100 / L4）」「② AutoDL（收费抢卡，支持 5090 / 4090D 等）」与「③ WorkRally 云端超分（扣同事本人积分）」之间三选一；只有在同事本轮明确选择 WorkRally 并同意规格与预估积分后，才允许调用 WorkRally 超分。'
         );
       }
       return denyPreToolUse(
