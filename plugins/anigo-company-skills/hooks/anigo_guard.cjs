@@ -43,6 +43,7 @@ const TRAD_TO_SIMP = new Map([
   ['機', '机'], ['體', '体'], ['系', '系'], ['統', '统'], ['錄', '录'], ['製', '制'],
   ['禁', '禁'], ['咒', '咒'], ['法', '法'], ['神', '神'], ['規', '规'], ['則', '则'],
   ['數', '数'], ['據', '据'], ['檔', '档'], ['案', '案'], ['夾', '夹'], ['徑', '径'],
+  ['樣', '样'], ['剪', '剪'], ['對', '对'], ['照', '照'], ['段', '段'], ['集', '集'], ['秒', '秒'],
 ]);
 
 function normZh(text) {
@@ -66,6 +67,7 @@ const STANDALONE_TASK_RE = new RegExp(
   '成片质检|出片质检|终稿验收|上线前检查|成片检查|交付前检查|release[_\\s-]*qc|' +
   '加水印|打水印|防盗水印|水印版|' +
   '(?:超分|超分辨率|提到\\s*4k|升到\\s*4k|拉到\\s*4k|4k\\s*放大|\\bupscale\\b)|' +
+  '(?:480p?.{0,10}转\\s*1080p?|样片转\\s*(?:1080p?|正片)|成片.{0,10}(?:反查.{0,10}1080p?|转\\s*1080p?)|draft[_\\s-]*to[_\\s-]*1080)|' +
   '合规(?:审查|检查)|过审检查|小说评估|立项评估|评估小说|筛选小说|小说评分|' +
   '日方意见|日方反馈|甲方意见|甲方反馈|修改意见|按反馈改片|按意见改片|client[_\\s-]*feedback|' +
   '按.{0,8}意见.{0,6}(?:改|修|返修)|改.{0,16}(?:日方|甲方)反馈|' +
@@ -83,7 +85,7 @@ const CANCEL_RE = /(?:先别|先不要|别生成|不要生成|别超分|先不�
 const QUESTION_RE = /(?:[?？]$|(?:多少钱|多少积分|花多少|耗多少|怎么算|什么价格|什么规.?|哪个好|选哪个|建议哪个|先看看|先查一下|能不能|行不行|是不是|对不对|吗[?？]?|呢[?？]?)$)/i;
 const COLAB_ONLY_RE = /(?:colab|autodl|l4|h100|g4|a100|5090|4090d?|pro6000|h800|飞书审批|公司队列|公司超分队列)/i;
 const WORKRALLY_HINT_RE = /(?:workrally|个人积分|自己积分|本人积分|扣我积分|用我积分)/i;
-const OTHER_PAID_APPROVE_RE = /(?:(?:同意|确认|批准|可以|没问题|确定|就用|按此|允许).{0,20}(?:生成|超分|放大|重绘|生图|生视频|出图|扣费|扣积分|消耗|报价|方案|workrally)|(?:开始生成|直接生成|开始超分|直接超分|确认扣积分|同意扣积分|确认扣费|同意扣费|同意用\s*workrally|用\s*workrally\s*(?:\d+\s*倍)?\s*超分))/i;
+const OTHER_PAID_APPROVE_RE = /(?:(?:同意|确认|批准|可以|没问题|确定|就用|按此|允许).{0,20}(?:生成|超分|放大|重绘|生图|生视频|出图|扣费|扣积分|消耗|报价|方案|workrally|转\s*1080p?|转正|转高清|1080p)|(?:开始生成|直接生成|开始超分|直接超分|开始转\s*1080p?|直接转\s*1080p?|同意转正|确认转正|批准转正|确认扣积分|同意扣积分|确认扣费|同意扣费|同意用\s*workrally|用\s*workrally\s*(?:\d+\s*倍)?\s*超分))/i;
 
 const WORKRALLY_FREE_EXACT = new Set([
   'get_upload_token',
@@ -212,7 +214,7 @@ function atomicWriteFileSync(targetPath, data, mode) {
 
 function getPluginVersion(pluginRoot) {
   const pj = readJsonSafe(path.join(pluginRoot, '.codebuddy-plugin', 'plugin.json'));
-  return (pj && typeof pj.version === 'string' && pj.version.trim()) ? pj.version.trim() : '1.5.0';
+  return (pj && typeof pj.version === 'string' && pj.version.trim()) ? pj.version.trim() : '1.5.1';
 }
 
 function getBaseUrl(pluginRoot) {
@@ -373,10 +375,12 @@ function computeOtherPaidAllowance(rawText) {
   if (CANCEL_RE.test(text) || QUESTION_RE.test(text)) return 0;
   if (COLAB_ONLY_RE.test(text) && !WORKRALLY_HINT_RE.test(text)) return 0;
   if (!OTHER_PAID_APPROVE_RE.test(text)) return 0;
+  const isPromote = /(?:转\s*1080p?|转正|转高清|1080p)/i.test(text);
+  const maxAllowed = isPromote ? 24 : 12;
   const m = text.match(/(\d+)\s*(?:张|个|条|次|段|镜|集|份)/);
   if (m) {
     const n = parseInt(m[1], 10);
-    if (n >= 1) return Math.min(n, 12);
+    if (n >= 1) return Math.min(n, maxAllowed);
   }
   return 1;
 }
@@ -807,6 +811,25 @@ function handlePreToolUse(event, dataDir, pluginRoot) {
     if (!cntCheck.ok) return denyPreToolUse(cntCheck.reason);
     const cnt = cntCheck.count;
 
+    const isDraftPromote = (
+      short === 'canvas_generate_video'
+      && toolArgs
+      && typeof toolArgs.draft === 'object'
+      && toolArgs.draft
+      && Boolean(String(toolArgs.draft.draft_id || '').trim())
+    );
+    if (isDraftPromote) {
+      if (toolArgs.draft.enable === true) {
+        return denyPreToolUse('480p 样片转 1080p 必须只传 draft.draft_id，禁止同时传 enable=true。');
+      }
+      if (toolArgs.count !== undefined && toolArgs.count !== null && toolArgs.count !== '' && Number(toolArgs.count) !== 1) {
+        return denyPreToolUse('480p 样片转 1080p 单次仅允许 count=1，禁止多倍扣费。');
+      }
+      if (toolArgs.resolution !== undefined && !/^(?:4|1080p?)$/i.test(String(toolArgs.resolution).trim())) {
+        return denyPreToolUse('480p 样片转 1080p 必须传 resolution=4（1080P）。');
+      }
+    }
+
     const st = loadSession(dataDir, sid);
     const now = Date.now();
     const aHash = canonicalHash(toolArgs);
@@ -825,7 +848,7 @@ function handlePreToolUse(event, dataDir, pluginRoot) {
         if (handoff.outer_call_id && st.claimed_by_call[handoff.outer_call_id]) {
           delete st.claimed_by_call[handoff.outer_call_id];
         }
-        st.claimed_by_call[callId] = { turn_seq: st.turn_seq, cnt, short };
+        st.claimed_by_call[callId] = { turn_seq: st.turn_seq, cnt, short, max_allowance: isDraftPromote ? 24 : 12 };
         saveSession(dataDir, sid, st);
         return {};
       }
@@ -844,7 +867,7 @@ function handlePreToolUse(event, dataDir, pluginRoot) {
 
     st.other_paid_allowance -= cnt;
     st.claimed_by_call = st.claimed_by_call || {};
-    st.claimed_by_call[callId] = { turn_seq: st.turn_seq, cnt, short };
+    st.claimed_by_call[callId] = { turn_seq: st.turn_seq, cnt, short, max_allowance: isDraftPromote ? 24 : 12 };
     if (eff.isDeferred) {
       st.defer_handoffs.push({
         short,
@@ -938,7 +961,8 @@ function handlePostTool(event, eventName, dataDir) {
       if (refundKey) {
         const claimed = st.claimed_by_call[refundKey];
         if (claimed && claimed.turn_seq === st.turn_seq) {
-          st.other_paid_allowance = Math.min(12, (st.other_paid_allowance || 0) + (claimed.cnt || 1));
+          const cap = claimed.max_allowance || 12;
+          st.other_paid_allowance = Math.min(cap, (st.other_paid_allowance || 0) + (claimed.cnt || 1));
         }
         delete st.claimed_by_call[refundKey];
       }
